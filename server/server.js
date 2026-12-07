@@ -1,5 +1,6 @@
 require("./config/env");
 
+const path = require("node:path");
 const express = require("express");
 const cors = require("cors");
 const db = require("./config/db");
@@ -11,6 +12,7 @@ const projectRoutes = require("./routes/projectRoutes");
 const { requireAuth } = require("./middleware/requireAuth");
 
 const app = express();
+const frontendBuildPath = path.resolve(__dirname, "..", "dist");
 
 app.disable("x-powered-by");
 
@@ -43,7 +45,14 @@ app.use((req, res, next) => {
     next();
 });
 
+if (process.env.NODE_ENV === "production") {
+    app.use(express.static(frontendBuildPath));
+}
+
 app.get("/", (req, res) => {
+    if (process.env.NODE_ENV === "production") {
+        return res.sendFile(path.join(frontendBuildPath, "index.html"));
+    }
     res.json({
         message: "ClariScope Backend Running"
     });
@@ -69,6 +78,14 @@ app.get("/api/health", async (req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/projects", requireAuth, projectRoutes);
 app.use("/api/analyses", requireAuth, analysisRoutes);
+
+if (process.env.NODE_ENV === "production") {
+    app.get(/^\/(?!api(?:\/|$)).*/, (req, res, next) => {
+        res.sendFile(path.join(frontendBuildPath, "index.html"), (error) => {
+            if (error) next(error);
+        });
+    });
+}
 
 const PORT = process.env.PORT || 5000;
 

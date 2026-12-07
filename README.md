@@ -55,6 +55,16 @@ The backend creates new tables and adds nullable ownership/version columns witho
 - Configure production database credentials and `VITE_API_BASE_URL` through the deployment platform's secret/environment settings. Rebuild the frontend after changing Vite environment variables.
 - Do not use the development MySQL dump as a production backup or migrate a populated database without taking a backup first.
 
+## Single-service Render deployment
+
+The Express server can serve the production Vite build from the same origin, avoiding cross-site session-cookie issues:
+
+- Set the service root to the repository root.
+- Build command: `npm ci --include=dev && npm --prefix server ci --omit=dev && npm run build`
+- Start command: `node server/server.js`
+- Set `VITE_API_BASE_URL=/api` while building and set `FRONTEND_ORIGIN` to the exact deployed app origin.
+- Add `NODE_ENV=production`, the `DB_*` values, and `GROQ_API_KEY` in the host's environment settings. For a database that requires TLS, set `DB_SSL=true`; when the provider supplies a CA certificate, store it as `DB_SSL_CA`.
+
 ## Current feature flows
 
 - Account registration/login, project creation/editing/archive, and account-scoped analysis APIs.
