@@ -1,0 +1,22 @@
+// All paths are appended to VITE_API_BASE_URL.
+export const ENDPOINTS = {
+  register: { method: 'POST', path: () => '/auth/register' },
+  login: { method: 'POST', path: () => '/auth/login' },
+  logout: { method: 'POST', path: () => '/auth/logout' },
+  currentUser: { method: 'GET', path: () => '/auth/me' },
+  projects: { method: 'GET', path: () => '/projects' },
+  createProject: { method: 'POST', path: () => '/projects' },
+  updateProject: { method: 'PATCH', path: (id) => `/projects/${encodeURIComponent(id)}` },
+  deleteProject: { method: 'DELETE', path: (id) => `/projects/${encodeURIComponent(id)}` },
+  submitAnalysis: { method: 'POST', path: () => '/analyses' },
+  getAnalysis: { method: 'GET', path: (id) => `/analyses/${encodeURIComponent(id)}` },
+  getHistory: { method: 'GET', path: () => '/analyses' },
+  compareRequirements: { method: 'POST', path: (id) => `/analyses/${encodeURIComponent(id)}/compare` },
+  getComparisons: { method: 'GET', path: (id) => `/analyses/${encodeURIComponent(id)}/comparisons` },
+  saveComparisonReview: { method: 'PUT', path: ({ analysisId, comparisonId }) => `/analyses/${encodeURIComponent(analysisId)}/comparisons/${encodeURIComponent(comparisonId)}/review` },
+  getVersions: { method: 'GET', path: (id) => `/analyses/${encodeURIComponent(id)}/versions` },
+  getDecisions: { method: 'GET', path: (id) => `/analyses/${encodeURIComponent(id)}/decisions` },
+  saveDecision: { method: 'PUT', path: (id) => `/analyses/${encodeURIComponent(id)}/decisions` },
+  saveBrief: { method: 'PUT', path: (id) => `/analyses/${encodeURIComponent(id)}/brief` },
+  getBrief: { method: 'GET', path: (id) => `/analyses/${encodeURIComponent(id)}/brief` },
+};
