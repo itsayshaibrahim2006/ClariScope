@@ -2,6 +2,7 @@ const crypto = require("node:crypto");
 const express = require("express");
 const db = require("../config/db");
 const { analyzeRequirements } = require("../services/aiService");
+const { ensureRequirementIds } = require("../services/analysisValidation");
 const { compareRequirements, hasExactSentence } = require("../services/compareService");
 
 const router = express.Router();
@@ -172,7 +173,8 @@ router.get("/:id/comparisons", async (request, response, next) => {
         if (!analysis) return response.status(404).json({ message: "Analysis not found." });
 
         const [rows] = await db.execute(
-            `SELECT id, from_version AS fromVersion, to_version AS toVersion,
+            `SELECT id, original_text AS originalText, updated_text AS updatedText,
+                    from_version AS fromVersion, to_version AS toVersion,
                     comparison_result AS comparisonResult,
                     review_status AS reviewStatus, review_note AS reviewNote,
                     created_at AS createdAt
@@ -288,8 +290,18 @@ router.put("/:id/decisions", async (request, response, next) => {
         const analysis = await findOwnedAnalysis(request.params.id, request.user.id);
         if (!analysis) return response.status(404).json({ message: "Analysis not found." });
 
+        const analysisResult = typeof analysis.analysis_result === "string"
+            ? JSON.parse(analysis.analysis_result)
+            : analysis.analysis_result;
+        const questionKey = (value) => String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
+        const matchedQuestion = (Array.isArray(analysisResult?.clarifications) ? analysisResult.clarifications : [])
+            .find((item) => questionKey(typeof item === "string" ? item : item.question) === questionKey(question));
+        if (!matchedQuestion) {
+            return response.status(400).json({ message: "The question does not belong to this analysis." });
+        }
+        const savedQuestion = String(typeof matchedQuestion === "string" ? matchedQuestion : matchedQuestion.question).trim();
         const questionHash = crypto.createHash("sha256")
-            .update(question.toLowerCase())
+            .update(savedQuestion.toLowerCase())
             .digest("hex");
         connection = await db.getConnection();
         await connection.beginTransaction();
@@ -303,7 +315,7 @@ router.put("/:id/decisions", async (request, response, next) => {
             [
                 request.params.id,
                 questionHash,
-                question,
+                savedQuestion,
                 status,
                 decisionText || null,
                 request.user.id
@@ -330,7 +342,7 @@ router.put("/:id/decisions", async (request, response, next) => {
              WHERE h.id = ?`,
             [historyResult.insertId]
         );
-        return response.json({ question, status, decisionText, history: historyRows[0] });
+        return response.json({ question: savedQuestion, status, decisionText, history: historyRows[0] });
     } catch (error) {
         if (connection) {
             await connection.rollback();
@@ -354,6 +366,13 @@ router.get("/:id", async (request, response, next) => {
         const analysis = typeof row.analysis_result === "string"
             ? JSON.parse(row.analysis_result)
             : row.analysis_result;
+        if (ensureRequirementIds(analysis, row.requirement_text, row.id)) {
+            await db.execute(
+                `UPDATE analyses SET analysis_result = ?
+                 WHERE id = ? AND user_id = ?`,
+                [JSON.stringify(analysis), row.id, request.user.id]
+            );
+        }
         const [decisions] = await db.execute(
             `SELECT question_hash AS questionHash, status, decision_text AS decisionText
              FROM analysis_decisions WHERE analysis_id = ?`,
@@ -444,15 +463,31 @@ router.put("/:id/brief", async (request, response, next) => {
 
 router.post("/:id/compare", async (request, response, next) => {
     const body = request.body || {};
+    const originalInput = typeof body.original === "string" ? body.original.trim() : "";
     const updated = typeof body.updated === "string" ? body.updated.trim() : "";
     const approvedChanges = body.approvedChanges === undefined ? [] : body.approvedChanges;
-    if (!validId(request.params.id) || updated.length < 30 || updated.length > 20000) {
-        return response.status(400).json({ message: "Updated requirements must be between 30 and 20,000 characters." });
+    const hasOriginalVersion = body.originalVersion !== undefined &&
+        body.originalVersion !== null && body.originalVersion !== "";
+    const hasUpdatedVersion = body.updatedVersion !== undefined &&
+        body.updatedVersion !== null && body.updatedVersion !== "";
+    const validVersionNumber = (value) =>
+        /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0;
+
+    if (!validId(request.params.id) ||
+        (!hasOriginalVersion && (originalInput.length < 30 || originalInput.length > 20000)) ||
+        (!hasUpdatedVersion && (updated.length < 30 || updated.length > 20000))) {
+        return response.status(400).json({
+            message: "Original and updated briefs must be between 30 and 20,000 characters."
+        });
+    }
+    if ((hasOriginalVersion && !validVersionNumber(body.originalVersion)) ||
+        (hasUpdatedVersion && !validVersionNumber(body.updatedVersion))) {
+        return response.status(400).json({ message: "Choose valid saved brief versions." });
     }
     if (!Array.isArray(approvedChanges) || approvedChanges.length > 30 ||
         approvedChanges.some((sentence) => typeof sentence !== "string" ||
             !sentence.trim() || sentence.trim().length > 1500 ||
-            !hasExactSentence(sentence.trim(), updated))) {
+            (!hasUpdatedVersion && !hasExactSentence(sentence.trim(), updated)))) {
         return response.status(400).json({
             message: "List only exact, client-approved sentences found in the updated requirements."
         });
@@ -462,41 +497,103 @@ router.post("/:id/compare", async (request, response, next) => {
     try {
         const analysis = await findOwnedAnalysis(request.params.id, request.user.id);
         if (!analysis) return response.status(404).json({ message: "Analysis not found." });
+
+        let originalText = originalInput || analysis.requirement_text;
+        let originalVersion = null;
+        if (hasOriginalVersion) {
+            const [versionRows] = await db.execute(
+                `SELECT version_number AS versionNumber, requirement_text AS requirementText
+                 FROM analysis_versions
+                 WHERE analysis_id = ? AND version_number = ?`,
+                [request.params.id, Number(body.originalVersion)]
+            );
+            if (!versionRows.length) {
+                return response.status(404).json({ message: "Original brief version not found." });
+            }
+            originalText = versionRows[0].requirementText;
+            originalVersion = Number(versionRows[0].versionNumber);
+        } else {
+            const [matchingVersions] = await db.execute(
+                `SELECT version_number AS versionNumber
+                 FROM analysis_versions
+                 WHERE analysis_id = ? AND requirement_text = ?
+                 ORDER BY version_number DESC LIMIT 1`,
+                [request.params.id, originalText]
+            );
+            originalVersion = matchingVersions[0]?.versionNumber ?? null;
+        }
+
+        let updatedText = updated;
+        let updatedVersion = null;
+        if (hasUpdatedVersion) {
+            const [versionRows] = await db.execute(
+                `SELECT version_number AS versionNumber, requirement_text AS requirementText
+                 FROM analysis_versions
+                 WHERE analysis_id = ? AND version_number = ?`,
+                [request.params.id, Number(body.updatedVersion)]
+            );
+            if (!versionRows.length) {
+                return response.status(404).json({ message: "Updated brief version not found." });
+            }
+            updatedText = versionRows[0].requirementText;
+            updatedVersion = Number(versionRows[0].versionNumber);
+        } else {
+            const [matchingVersions] = await db.execute(
+                `SELECT version_number AS versionNumber
+                 FROM analysis_versions
+                 WHERE analysis_id = ? AND requirement_text = ?
+                 ORDER BY version_number DESC LIMIT 1`,
+                [request.params.id, updated]
+            );
+            updatedVersion = matchingVersions[0]?.versionNumber ?? null;
+        }
+
+        originalText = originalText.trim();
+        updatedText = updatedText.trim();
+        if (originalText.length < 30 || originalText.length > 20000 ||
+            updatedText.length < 30 || updatedText.length > 20000) {
+            return response.status(400).json({
+                message: "Original and updated briefs must be between 30 and 20,000 characters."
+            });
+        }
+        if (originalText === updatedText) {
+            return response.status(400).json({ message: "Choose two different brief versions to compare." });
+        }
+
         if (approvedChanges.some((sentence) =>
-            hasExactSentence(sentence.trim(), analysis.requirement_text))) {
+            hasExactSentence(sentence.trim(), originalText))) {
             return response.status(400).json({
                 message: "An approved change must be new or modified from the original scope."
             });
         }
 
-        const [latestRows] = await db.execute(
-            `SELECT version_number AS versionNumber, requirement_text AS requirementText
-             FROM analysis_versions
-             WHERE analysis_id = ?
-             ORDER BY version_number DESC LIMIT 1`,
-            [request.params.id]
-        );
-        const latest = latestRows[0];
-        if (latest && latest.requirementText.trim() === updated) {
-            return response.status(400).json({ message: "This text is already the latest saved version." });
-        }
-
         const comparison = await compareRequirements(
-            analysis.requirement_text,
-            updated,
+            originalText,
+            updatedText,
             approvedChanges
         );
         connection = await db.getConnection();
         await connection.beginTransaction();
 
-        const fromVersion = latest?.versionNumber || 1;
-        const toVersion = fromVersion + 1;
-        await connection.execute(
-            `INSERT INTO analysis_versions
-             (analysis_id, version_number, requirement_text, created_by)
-             VALUES (?, ?, ?, ?)`,
-            [request.params.id, toVersion, updated, request.user.id]
-        );
+        if (!updatedVersion) {
+            await connection.execute(
+                "SELECT id FROM analyses WHERE id = ? AND user_id = ? FOR UPDATE",
+                [request.params.id, request.user.id]
+            );
+            const [latestRows] = await connection.execute(
+                `SELECT COALESCE(MAX(version_number), 0) AS versionNumber
+                 FROM analysis_versions WHERE analysis_id = ?`,
+                [request.params.id]
+            );
+            updatedVersion = Number(latestRows[0].versionNumber) + 1;
+            await connection.execute(
+                `INSERT INTO analysis_versions
+                 (analysis_id, version_number, requirement_text, created_by)
+                 VALUES (?, ?, ?, ?)`,
+                [request.params.id, updatedVersion, updatedText, request.user.id]
+            );
+        }
+
         const [comparisonInsert] = await connection.execute(
             `INSERT INTO comparisons
              (analysis_id, original_text, updated_text, comparison_result,
@@ -504,19 +601,19 @@ router.post("/:id/compare", async (request, response, next) => {
              VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
             [
                 request.params.id,
-                analysis.requirement_text,
-                updated,
+                originalText,
+                updatedText,
                 JSON.stringify(comparison),
-                1,
-                toVersion
+                originalVersion,
+                updatedVersion
             ]
         );
         await connection.commit();
         return response.json({
             ...comparison,
             comparisonId: comparisonInsert.insertId,
-            fromVersion: 1,
-            toVersion
+            fromVersion: originalVersion,
+            toVersion: updatedVersion
         });
     } catch (error) {
         if (connection) {

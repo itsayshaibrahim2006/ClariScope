@@ -27,7 +27,12 @@ export default function ClassificationSection({ analysis }) {
               ) : (
                 <ul className="space-y-2">
                   {list.map((i, idx) => (
-                    <li key={idx} className="text-sm leading-snug">
+                  <li key={i.requirementId || idx} className="text-sm leading-snug">
+                    {i.requirementId && (
+                      <code className="mb-1 block w-fit rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-navy-700">
+                        {i.requirementId}
+                      </code>
+                    )}
                       {i.text}
                       {i.note && <p className="mt-0.5 text-xs text-navy-500">{i.note}</p>}
                     </li>

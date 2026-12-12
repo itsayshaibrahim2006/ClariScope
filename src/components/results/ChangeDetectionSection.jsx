@@ -76,7 +76,10 @@ function EstimateCard({ title, item }) {
 }
 
 export default function ChangeDetectionSection({ analysis }) {
+  const [original, setOriginal] = useState(analysis.requirementText);
+  const [originalVersion, setOriginalVersion] = useState('1');
   const [updated, setUpdated] = useState('');
+  const [updatedVersion, setUpdatedVersion] = useState('custom');
   const [approvedText, setApprovedText] = useState('');
   const [fieldError, setFieldError] = useState('');
   const [apiError, setApiError] = useState(null);
@@ -110,6 +113,9 @@ export default function ChangeDetectionSection({ analysis }) {
         if (!active) return;
         setVersions(versionRows);
         setComparisons(comparisonRows);
+        if (!versionRows.some((version) => String(version.versionNumber) === '1')) {
+          setOriginalVersion('custom');
+        }
       })
       .catch((error) => active && setVersionsError(error));
     return () => { active = false; };
@@ -120,25 +126,34 @@ export default function ChangeDetectionSection({ analysis }) {
     setApiError(null);
     setReviewError(null);
     setResult(null);
-    const original = analysis.requirementText.trim();
+    const originalText = original.trim();
     const revised = updated.trim();
     const approvedChanges = approvedText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (!original || !revised) {
+    if (!originalText || !revised) {
       setFieldError('The original and updated requirements are required.');
       return;
     }
-    if (revised.length < 30 || revised.length > 20000) {
-      setFieldError('Updated requirements must be between 30 and 20,000 characters.');
+    if (originalText.length < 30 || originalText.length > 20000 ||
+        revised.length < 30 || revised.length > 20000) {
+      setFieldError('Both briefs must be between 30 and 20,000 characters.');
       return;
     }
-    if (original === revised) {
-      setFieldError('The updated requirements are identical to the original. Edit the updated version first.');
+    if (originalText === revised) {
+      setFieldError('The briefs are identical. Choose or enter a different updated brief.');
       return;
     }
     setFieldError('');
     setLoading(true);
     try {
-      setResult(await compareRequirements(analysis.id, { updated: revised, approvedChanges }));
+      const comparison = await compareRequirements(analysis.id, {
+        original: originalText,
+        originalVersion: originalVersion === 'custom' ? undefined : originalVersion,
+        updated: revised,
+        updatedVersion: updatedVersion === 'custom' ? undefined : updatedVersion,
+        approvedChanges,
+      });
+      setResult(comparison);
+      if (comparison.toVersion) setUpdatedVersion(String(comparison.toVersion));
       await loadVersions();
       notify('Comparison complete');
     } catch (error) {
@@ -180,17 +195,73 @@ export default function ChangeDetectionSection({ analysis }) {
   return (
     <SectionCard
       title="Scope Creep and Change Detection"
-      description="Compare an updated client request with the immutable original scope. AI flags are assessments for review, not confirmed facts."
+      description="Select saved brief versions or enter custom briefs to compare. AI scope flags are assessments for review, not confirmed facts."
     >
       <form onSubmit={run} noValidate>
         <div className="grid gap-4 md:grid-cols-2">
           <div>
-            <label htmlFor="orig" className="text-sm font-semibold">Original scope baseline</label>
-            <textarea id="orig" rows={8} className="input mt-1.5" value={analysis.requirementText} readOnly aria-describedby="original-immutable-help" />
-            <p id="original-immutable-help" className="mt-1 text-xs text-navy-500">The original client submission is preserved and cannot be overwritten.</p>
+            <label htmlFor="original-version" className="text-sm font-semibold">Original brief</label>
+            <select
+              id="original-version"
+              className="input mt-1.5"
+              value={originalVersion}
+              onChange={(event) => {
+                const version = event.target.value;
+                setOriginalVersion(version);
+                if (version !== 'custom') {
+                  const selected = versions.find((item) => String(item.versionNumber) === version);
+                  if (selected) setOriginal(selected.requirementText);
+                }
+              }}
+              disabled={loading}
+            >
+              <option value="custom">Enter a custom original brief</option>
+              {versions.map((version) => (
+                <option key={version.versionNumber} value={String(version.versionNumber)}>
+                  Version {version.versionNumber}{version.versionNumber === 1 ? ' (original submission)' : ''}
+                </option>
+              ))}
+            </select>
+            <textarea
+              id="orig"
+              rows={8}
+              maxLength={20000}
+              className="input mt-1.5"
+              value={original}
+              onChange={(event) => setOriginal(event.target.value)}
+              readOnly={originalVersion !== 'custom'}
+              disabled={loading}
+              aria-describedby="original-help"
+            />
+            <p id="original-help" className="mt-1 text-xs text-navy-500">
+              {originalVersion === 'custom'
+                ? `${original.length.toLocaleString()} / 20,000 characters`
+                : 'Saved versions are read-only; select custom to enter a different brief.'}
+            </p>
           </div>
           <div>
-            <label htmlFor="upd" className="text-sm font-semibold">Updated requirements</label>
+            <label htmlFor="updated-version" className="text-sm font-semibold">Updated brief</label>
+            <select
+              id="updated-version"
+              className="input mt-1.5"
+              value={updatedVersion}
+              onChange={(event) => {
+                const version = event.target.value;
+                setUpdatedVersion(version);
+                if (version !== 'custom') {
+                  const selected = versions.find((item) => String(item.versionNumber) === version);
+                  if (selected) setUpdated(selected.requirementText);
+                }
+              }}
+              disabled={loading}
+            >
+              <option value="custom">Enter a custom updated brief</option>
+              {versions.map((version) => (
+                <option key={version.versionNumber} value={String(version.versionNumber)}>
+                  Version {version.versionNumber}{version.versionNumber === 1 ? ' (original submission)' : ''}
+                </option>
+              ))}
+            </select>
             <textarea
               id="upd"
               rows={8}
@@ -198,10 +269,15 @@ export default function ChangeDetectionSection({ analysis }) {
               className="input mt-1.5"
               value={updated}
               onChange={(event) => setUpdated(event.target.value)}
+              readOnly={updatedVersion !== 'custom'}
               disabled={loading}
-              placeholder="Paste the client's latest version here."
+              placeholder="Paste or write the updated brief here."
             />
-            <p className="mt-1 text-right text-xs text-navy-500">{updated.length.toLocaleString()} / 20,000</p>
+            <p className="mt-1 text-right text-xs text-navy-500">
+              {updatedVersion === 'custom'
+                ? `${updated.length.toLocaleString()} / 20,000 characters`
+                : 'Saved versions are read-only; select custom to enter a different brief.'}
+            </p>
           </div>
         </div>
         <div className="mt-4">
@@ -371,7 +447,7 @@ export default function ChangeDetectionSection({ analysis }) {
 
       {result?.toVersion && (
         <p className="mt-4 text-sm font-semibold text-sky-700">
-          Saved as version {result.toVersion}; the original version remains unchanged.
+          Comparison saved using version {result.toVersion} as the updated brief. The selected briefs are preserved in comparison history.
         </p>
       )}
       <div className="mt-8 border-t border-slate-200 pt-5">
@@ -400,8 +476,9 @@ export default function ChangeDetectionSection({ analysis }) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="font-semibold">
                       {comparison.fromVersion
-                        ? `Original v${comparison.fromVersion} → v${comparison.toVersion}`
-                        : 'Saved comparison'}
+                        ? `Version ${comparison.fromVersion}`
+                        : 'Custom brief'}{' → '}
+                      {comparison.toVersion ? `Version ${comparison.toVersion}` : 'Custom brief'}
                     </p>
                     <Badge tone={comparison.reviewStatus === 'approved' ? 'confirmed' : comparison.reviewStatus === 'rejected' ? 'missing' : 'unclear'}>
                       {REVIEW_LABELS[comparison.reviewStatus] || REVIEW_LABELS.pending}
@@ -412,6 +489,40 @@ export default function ChangeDetectionSection({ analysis }) {
                     {comparison.comparisonResult.added.length} added · {comparison.comparisonResult.removed.length} removed · {comparison.comparisonResult.modified.length} modified
                   </p>
                   {comparison.reviewNote && <p className="mt-1 text-xs text-navy-500">Decision: {comparison.reviewNote}</p>}
+                  <details className="mt-3 border-t border-slate-100 pt-3">
+                    <summary className="cursor-pointer text-xs font-semibold text-navy-600">
+                      View saved briefs and comparison
+                    </summary>
+                    <div className="mt-3 grid gap-3 md:grid-cols-2">
+                      <div>
+                        <h5 className="text-xs font-bold">Original brief</h5>
+                        <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs">{comparison.originalText}</pre>
+                      </div>
+                      <div>
+                        <h5 className="text-xs font-bold">Updated brief</h5>
+                        <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs">{comparison.updatedText}</pre>
+                      </div>
+                    </div>
+                    <div className="mt-3 grid gap-3 md:grid-cols-2">
+                      {[
+                        ['Added', comparison.comparisonResult.added, (item) => item.text],
+                        ['Removed', comparison.comparisonResult.removed, (item) => item.text],
+                        ['Modified', comparison.comparisonResult.modified, (item) => `${item.before} → ${item.after}`],
+                        ['Unchanged', comparison.comparisonResult.unchanged, (item) => item.text],
+                      ].map(([label, items, render]) => (
+                        <div key={label}>
+                          <h5 className="text-xs font-bold">{label}</h5>
+                          {items.length === 0 ? (
+                            <p className="mt-1 text-xs text-navy-500">None.</p>
+                          ) : (
+                            <ul className="mt-1 list-inside list-disc space-y-1 text-xs text-navy-600">
+                              {items.map((item, index) => <li key={`${label}-${index}`}>{render(item)}</li>)}
+                            </ul>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 </li>
               ))}
             </ul>

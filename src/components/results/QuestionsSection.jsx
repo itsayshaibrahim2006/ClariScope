@@ -3,7 +3,7 @@ import { Check, Loader2 } from 'lucide-react';
 import Badge, { PriorityBadge } from '../ui/Badge';
 import CopyButton from '../ui/CopyButton';
 import { SectionCard, NoneFound } from './Section';
-import { PRIORITIES } from '../../utils/normalizers';
+import { CLARIFICATION_PRIORITIES } from '../../utils/normalizers';
 import { saveDecision } from '../../services/api';
 import { useToast } from '../ui/Toast';
 
@@ -29,7 +29,9 @@ export default function QuestionsSection({ analysis }) {
     ])));
   }, [analysis.id, analysis.clarifications]);
 
-  const sorted = [...analysis.clarifications].sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority));
+  const sorted = [...analysis.clarifications].sort((a, b) =>
+    CLARIFICATION_PRIORITIES.indexOf(a.priority) - CLARIFICATION_PRIORITIES.indexOf(b.priority)
+  );
   const shown = filter === 'all' ? sorted : sorted.filter((q) => q.priority === filter);
   const allText = shown.map((q, i) => `${i + 1}. ${q.question}`).join('\n');
 
@@ -64,7 +66,7 @@ export default function QuestionsSection({ analysis }) {
       ) : (
         <>
           <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by priority">
-            {['all', ...PRIORITIES].map((f) => (
+            {['all', ...CLARIFICATION_PRIORITIES].map((f) => (
               <button
                 key={f}
                 type="button"

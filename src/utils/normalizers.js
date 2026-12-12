@@ -8,6 +8,7 @@ const list = (v) => (Array.isArray(v) ? v : []);
 const unwrap = (raw) => (raw && typeof raw === 'object' ? raw.data ?? raw.analysis ?? raw.result ?? raw : raw);
 
 export const PRIORITIES = ['critical', 'high', 'medium', 'low'];
+export const CLARIFICATION_PRIORITIES = ['critical', 'high', 'medium'];
 
 function toItem(x) {
   if (typeof x === 'string') return { text: x.trim(), source: '', note: '' };
@@ -18,6 +19,7 @@ function toItem(x) {
     note: str(x.note ?? x.reason ?? x.explanation),
     category: str(x.category ?? x.type),
     evidenceStatus: str(x.evidenceStatus),
+    requirementId: str(x.requirementId),
   };
 }
 const items = (v) => list(v).map(toItem).filter((i) => i.text);
@@ -25,6 +27,11 @@ const items = (v) => list(v).map(toItem).filter((i) => i.text);
 function toPriority(p) {
   const v = str(p).toLowerCase();
   return PRIORITIES.includes(v) ? v : 'medium';
+}
+
+function toClarificationPriority(priority) {
+  const value = str(priority).toLowerCase();
+  return CLARIFICATION_PRIORITIES.includes(value) ? value : 'medium';
 }
 
 export function normalizeAnalysis(raw) {
@@ -41,13 +48,20 @@ export function normalizeAnalysis(raw) {
     constraints: items(ex.constraints ?? r.constraints),
     nonFunctional: items(ex.nonFunctional ?? r.nonFunctional),
   };
-  const traceability = list(r.traceability ?? r.traceabilityMap).length
+  const traceabilityRows = list(r.traceability ?? r.traceabilityMap).length
     ? list(r.traceability ?? r.traceabilityMap).map(toItem).filter((i) => i.text)
     : [
         ...extraction.features.map((i) => ({ ...i, category: 'Feature' })),
+        ...extraction.nonFunctional.map((i) => ({ ...i, category: 'Non-functional requirement' })),
         ...extraction.deliverables.map((i) => ({ ...i, category: 'Deliverable' })),
         ...extraction.constraints.map((i) => ({ ...i, category: 'Constraint' })),
-      ].filter((i) => i.source);
+        ...items(cl.confirmed).map((i) => ({ ...i, category: 'Confirmed' })),
+        ...items(cl.unclear).map((i) => ({ ...i, category: 'Unclear' })),
+      ];
+  const traceability = traceabilityRows.map((item, index) => ({
+    ...item,
+    requirementId: item.requirementId || `REQ-${id}-UI-${String(index + 1).padStart(3, '0')}`,
+  }));
 
   return {
     id: String(id),
@@ -74,7 +88,7 @@ export function normalizeAnalysis(raw) {
     traceability,
     clarifications: list(r.clarifications ?? r.clarificationQuestions ?? r.questions).map((x) => ({
       question: str(typeof x === 'string' ? x : x?.question ?? x?.text),
-      priority: toPriority(x?.priority),
+      priority: toClarificationPriority(x?.priority),
       reason: str(x?.reason ?? x?.explanation ?? x?.rationale),
       status: str(x?.status) || 'pending',
       decisionText: str(x?.decisionText),

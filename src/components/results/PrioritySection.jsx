@@ -1,6 +1,6 @@
 import { PriorityBadge } from '../ui/Badge';
 import { SectionCard, NoneFound } from './Section';
-import { PRIORITIES } from '../../utils/normalizers';
+import { CLARIFICATION_PRIORITIES } from '../../utils/normalizers';
 
 export default function PrioritySection({ analysis }) {
   const all = analysis.clarifications.filter((question) => question.status === 'pending');
@@ -10,7 +10,7 @@ export default function PrioritySection({ analysis }) {
         <NoneFound>There are no open clarification questions.</NoneFound>
       ) : (
         <div className="space-y-6">
-          {PRIORITIES.map((p) => {
+          {CLARIFICATION_PRIORITIES.map((p) => {
             const group = all.filter((q) => q.priority === p);
             if (!group.length) return null;
             return (

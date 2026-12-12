@@ -61,8 +61,20 @@ export async function getHistory() {
 }
 
 /** 4. Compare original and updated requirements. */
-export async function compareRequirements(id, { updated, approvedChanges = [] }) {
-  return normalizeComparison(await call('compareRequirements', id, { updated, approvedChanges }));
+export async function compareRequirements(id, {
+  original,
+  originalVersion,
+  updated,
+  updatedVersion,
+  approvedChanges = [],
+}) {
+  return normalizeComparison(await call('compareRequirements', id, {
+    original,
+    originalVersion,
+    updated,
+    updatedVersion,
+    approvedChanges,
+  }));
 }
 
 export async function getVersions(id) {

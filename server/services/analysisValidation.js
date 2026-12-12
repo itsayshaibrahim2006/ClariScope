@@ -1,3 +1,5 @@
+const { randomUUID } = require("node:crypto");
+
 class AIResponseError extends Error {
     constructor(message) {
         super(message);
@@ -8,6 +10,7 @@ class AIResponseError extends Error {
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value) => typeof value === "string" ? value.trim() : "";
+const unsupportedEvidenceNote = "AI interpretation; no exact supporting sentence was found in the client text.";
 const list = (value, label) => {
     if (value === undefined) {
         return [];
@@ -22,15 +25,19 @@ function sentencesOf(source) {
     return source.split(/(?<=[.!?])\s+|\r?\n+/).map((part) => part.trim()).filter(Boolean);
 }
 
+function normalizedWhitespace(value) {
+    return value.replace(/\s+/g, " ").trim();
+}
+
 function exactSource(candidate, sentences) {
-    const value = text(candidate);
+    const value = normalizedWhitespace(text(candidate));
     if (!value) {
         return "";
     }
-    return sentences.find((sentence) => sentence.includes(value)) || "";
+    return sentences.find((sentence) => normalizedWhitespace(sentence) === value) || "";
 }
 
-function normalizeItems(value, label, sentences, category) {
+function normalizeItems(value, label, sentences, category, preserveCategory = false) {
     return list(value, label).map((entry, index) => {
         const item = typeof entry === "string" ? { text: entry } : entry;
         if (isRecord(item) && !text(item.text) &&
@@ -47,33 +54,163 @@ function normalizeItems(value, label, sentences, category) {
             source,
             note: source
                 ? note
-                : [note, "AI interpretation; no exact supporting sentence was found in the client text."].filter(Boolean).join(" "),
-            category: text(item.category) || category,
+                : [note, unsupportedEvidenceNote].filter(Boolean).join(" "),
+            category: preserveCategory ? text(item.category) || category : category,
             evidenceStatus: source ? "verified" : "unverified"
         };
     }).filter(Boolean);
 }
 
+function requirementKey(item) {
+    return text(item.text);
+}
+
+function ensureRequirementIds(analysis, requirements, analysisId = null) {
+    const before = JSON.stringify(analysis);
+    const sourceSentences = sentencesOf(typeof requirements === "string" ? requirements : "");
+    const candidates = [];
+    const addItems = (items, category) => {
+        if (!Array.isArray(items)) return;
+        for (const item of items) {
+            if (isRecord(item) && text(item.text)) {
+                candidates.push({
+                    ...item,
+                    text: text(item.text),
+                    category: text(item.category) || category
+                });
+            }
+        }
+    };
+
+    addItems(analysis.traceability, "Requirement");
+    addItems(analysis.extraction?.features, "Feature");
+    addItems(analysis.extraction?.nonFunctional, "Non-functional requirement");
+    addItems(analysis.extraction?.deliverables, "Deliverable");
+    addItems(analysis.extraction?.constraints, "Constraint");
+    addItems(analysis.classification?.confirmed, "Confirmed");
+    addItems(analysis.classification?.unclear, "Unclear");
+
+    const rowsByKey = new Map();
+    for (const candidate of candidates) {
+        const source = exactSource(candidate.source, sourceSentences);
+        const normalized = {
+            ...candidate,
+            source,
+            evidenceStatus: source ? "verified" : "unverified"
+        };
+        if (!source && !normalized.note?.includes(unsupportedEvidenceNote)) {
+            normalized.note = [
+                text(normalized.note),
+                unsupportedEvidenceNote
+            ].filter(Boolean).join(" ");
+        }
+
+        const key = requirementKey(normalized);
+        const existing = rowsByKey.get(key);
+        if (!existing) {
+            rowsByKey.set(key, normalized);
+        } else {
+            const merged = {
+                ...existing,
+                category: existing.category === "Requirement" ? normalized.category : existing.category
+            };
+            if (!existing.source && source) {
+                merged.source = source;
+                merged.note = text(existing.note).replace(unsupportedEvidenceNote, "").trim();
+                merged.evidenceStatus = "verified";
+            }
+            rowsByKey.set(key, merged);
+        }
+    }
+
+    const usedIds = new Set();
+    let sequence = 0;
+    const rows = [...rowsByKey.values()].map((item) => {
+        let requirementId = text(item.requirementId);
+        if (!requirementId || usedIds.has(requirementId)) {
+            do {
+                sequence += 1;
+                requirementId = analysisId === null
+                    ? `REQ-${randomUUID()}`
+                    : `REQ-${analysisId}-${String(sequence).padStart(3, "0")}`;
+            } while (usedIds.has(requirementId));
+        }
+        usedIds.add(requirementId);
+        return { ...item, requirementId };
+    });
+    const idByKey = new Map(rows.map((item) => [requirementKey(item), item.requirementId]));
+
+    const addIds = (items, category) => (Array.isArray(items) ? items.map((item) => {
+        if (!isRecord(item) || !text(item.text)) return item;
+        const normalized = {
+            ...item,
+            text: text(item.text),
+            category: text(item.category) || category
+        };
+        const source = exactSource(normalized.source, sourceSentences);
+        return {
+            ...normalized,
+            source,
+            evidenceStatus: source ? "verified" : "unverified",
+            requirementId: idByKey.get(requirementKey(normalized))
+        };
+    }) : []);
+
+    analysis.traceability = rows;
+    if (isRecord(analysis.extraction)) {
+        analysis.extraction.features = addIds(analysis.extraction.features, "Feature");
+        analysis.extraction.nonFunctional = addIds(analysis.extraction.nonFunctional, "Non-functional requirement");
+        analysis.extraction.deliverables = addIds(analysis.extraction.deliverables, "Deliverable");
+        analysis.extraction.constraints = addIds(analysis.extraction.constraints, "Constraint");
+    }
+    if (isRecord(analysis.classification)) {
+        analysis.classification.confirmed = addIds(analysis.classification.confirmed, "Confirmed");
+        analysis.classification.unclear = addIds(analysis.classification.unclear, "Unclear");
+    }
+
+    return JSON.stringify(analysis) !== before;
+}
+
 function normalizeQuestions(value) {
-    const allowed = new Set(["critical", "high", "medium", "low"]);
-    return list(value, "clarifications").map((question, index) => {
+    if (!Array.isArray(value)) {
+        throw new AIResponseError('AI response field "clarifications" must be an array.');
+    }
+    const allowed = new Set(["critical", "high", "medium"]);
+    const rank = { critical: 3, high: 2, medium: 1 };
+    const questions = new Map();
+    value.forEach((question, index) => {
         if (isRecord(question) && !text(question.question) &&
             Object.values(question).every((field) => typeof field !== "string" || !field.trim())) {
-            return null;
+            return;
         }
         if (!isRecord(question) || !text(question.question)) {
             throw new AIResponseError(`AI response field "clarifications[${index}]" is missing a question.`);
         }
+        const questionText = text(question.question).replace(/\s+/g, " ");
+        if (questionText.length > 2000) {
+            throw new AIResponseError(`AI response field "clarifications[${index}]" exceeds 2,000 characters.`);
+        }
         const priority = text(question.priority).toLowerCase();
-        const highImpact = /\b(security|privacy|personal data|payment|budget|deadline|launch date|platform|integration|legal|compliance)\b/i
-            .test(question.question);
-        return {
-            question: text(question.question),
-            priority: highImpact ? "high" : allowed.has(priority) ? priority : "medium",
-            reason: text(question.reason),
+        if (!allowed.has(priority)) {
+            throw new AIResponseError(`AI response field "clarifications[${index}]" has an unsupported priority.`);
+        }
+        const reason = text(question.reason);
+        if (!reason || reason.length > 500) {
+            throw new AIResponseError(`AI response field "clarifications[${index}]" must include a concise priority reason.`);
+        }
+        const normalized = {
+            question: questionText,
+            priority,
+            reason,
             status: "pending"
         };
-    }).filter(Boolean);
+        const key = questionText.toLowerCase();
+        const existing = questions.get(key);
+        if (!existing || rank[priority] > rank[existing.priority]) {
+            questions.set(key, normalized);
+        }
+    });
+    return [...questions.values()];
 }
 
 function addRuleBasedVagueTerms(detected, sentences) {
@@ -165,7 +302,8 @@ function normalizeAnalysis(value, requirements) {
         value.traceability,
         "traceability",
         sourceSentences,
-        "Requirement"
+        "Requirement",
+        true
     );
     const traceability = [
         ...suppliedTraceability,
@@ -224,7 +362,7 @@ function normalizeAnalysis(value, requirements) {
         throw new AIResponseError("The AI response is missing a project overview.");
     }
 
-    return {
+    const analysis = {
         title: text(value.title) || "Untitled Project",
         brief: {
             overview: text(value.brief.overview),
@@ -242,6 +380,8 @@ function normalizeAnalysis(value, requirements) {
         dependencies,
         risks
     };
+    ensureRequirementIds(analysis, requirements);
+    return analysis;
 }
 
 function parseJsonObject(content) {
@@ -262,4 +402,11 @@ function parseJsonObject(content) {
     }
 }
 
-module.exports = { AIResponseError, normalizeAnalysis, parseJsonObject, exactSource, sentencesOf };
+module.exports = {
+    AIResponseError,
+    normalizeAnalysis,
+    parseJsonObject,
+    exactSource,
+    sentencesOf,
+    ensureRequirementIds
+};
