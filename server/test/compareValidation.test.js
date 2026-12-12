@@ -92,9 +92,78 @@ test("rejects malformed, unsupported, or unapproved sentence evidence", () => {
     assert.throws(() => validateComparison({}, original, updated), AIResponseError);
     assert.throws(() => validateComparison(comparison({
         added: [{ ...comparison().added[0], text: "An invented feature." }]
-    }), original, updated), /quote a sentence from the updated requirements/);
+    }), original, updated), /quote a new text span from the updated requirements/);
     assert.throws(() => validateComparison(comparison(), original, updated, ["Not in updated text."]), /exactly match/);
     assert.throws(() => validateComparison(comparison({
         impactAssessment: { developmentComplexity: estimate("Medium") }
     }), original, updated), /timeline estimate/);
+});
+
+test("classifies atomic changes and unchanged clauses inside compound sentences", () => {
+    const bookstoreOriginal = [
+        "Build an online bookstore website.",
+        "Customers should browse books, search by title, add books to their cart, and make online payments.",
+        "The website should send order confirmation emails.",
+        "Admins should manage inventory."
+    ].join(" ");
+    const bookstoreUpdated = [
+        "Build an online bookstore website.",
+        "Customers should browse books, search by title and author, add books to their cart, and make online payments.",
+        "The website should send order confirmation emails and SMS notifications.",
+        "Admins should manage inventory."
+    ].join(" ");
+    const result = validateComparison({
+        added: [{
+            text: "SMS notifications",
+            note: "",
+            likelyScopeCreep: true,
+            scopeReason: "SMS adds a new notification channel.",
+            severity: "medium"
+        }],
+        removed: [],
+        modified: [{
+            before: "search by title",
+            after: "search by title and author",
+            explanation: "Search now includes author.",
+            likelyScopeCreep: true,
+            scopeReason: "Author search expands the search capability.",
+            severity: "low"
+        }],
+        unchanged: [
+            { text: "Build an online bookstore website" },
+            { text: "Customers should browse books" },
+            { text: "add books to their cart" },
+            { text: "make online payments" },
+            { text: "order confirmation emails" },
+            { text: "Admins should manage inventory" }
+        ],
+        impactAssessment: comparison().impactAssessment,
+        recommendations: comparison().recommendations
+    }, bookstoreOriginal, bookstoreUpdated);
+
+    assert.deepEqual(result.added.map((item) => item.text), ["SMS notifications"]);
+    assert.deepEqual(result.removed, []);
+    assert.deepEqual(result.modified.map(({ before, after }) => ({ before, after })), [{
+        before: "search by title",
+        after: "search by title and author"
+    }]);
+    assert.deepEqual(result.unchanged.map((item) => item.text), [
+        "Build an online bookstore website",
+        "Customers should browse books",
+        "add books to their cart",
+        "make online payments",
+        "order confirmation emails",
+        "Admins should manage inventory"
+    ]);
+    assert.ok([
+        ...result.added,
+        ...result.modified,
+        ...result.unchanged
+    ].every((item) => item.evidenceStatus === "verified"));
+});
+
+test("does not accept a partial word as verified comparison evidence", () => {
+    assert.throws(() => validateComparison(comparison({
+        added: [{ ...comparison().added[0], text: "book" }]
+    }), original, updated), /quote a new text span/);
 });

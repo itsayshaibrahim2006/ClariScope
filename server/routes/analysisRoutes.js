@@ -366,7 +366,7 @@ router.get("/:id", async (request, response, next) => {
         const analysis = typeof row.analysis_result === "string"
             ? JSON.parse(row.analysis_result)
             : row.analysis_result;
-        if (ensureRequirementIds(analysis, row.requirement_text, row.id)) {
+        if (ensureRequirementIds(analysis, row.requirement_text)) {
             await db.execute(
                 `UPDATE analyses SET analysis_result = ?
                  WHERE id = ? AND user_id = ?`,

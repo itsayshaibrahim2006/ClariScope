@@ -104,10 +104,5 @@ export async function saveBrief(id, content) {
 
 /** 6. Retrieve a saved brief ('' when none exists). */
 export async function getSavedBrief(id) {
-  try {
-    return normalizeBrief(await call('getBrief', id));
-  } catch (e) {
-    if (e.status === 404) return '';
-    throw e;
-  }
+  return normalizeBrief(await call('getBrief', id));
 }

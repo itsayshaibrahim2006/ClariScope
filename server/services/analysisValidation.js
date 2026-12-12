@@ -10,6 +10,7 @@ class AIResponseError extends Error {
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value) => typeof value === "string" ? value.trim() : "";
+const requirementIdPattern = /^REQ-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const unsupportedEvidenceNote = "AI interpretation; no exact supporting sentence was found in the client text.";
 const list = (value, label) => {
     if (value === undefined) {
@@ -62,10 +63,10 @@ function normalizeItems(value, label, sentences, category, preserveCategory = fa
 }
 
 function requirementKey(item) {
-    return text(item.text);
+    return normalizedWhitespace(text(item.text)).toLowerCase();
 }
 
-function ensureRequirementIds(analysis, requirements, analysisId = null) {
+function ensureRequirementIds(analysis, requirements) {
     const before = JSON.stringify(analysis);
     const sourceSentences = sentencesOf(typeof requirements === "string" ? requirements : "");
     const candidates = [];
@@ -124,18 +125,14 @@ function ensureRequirementIds(analysis, requirements, analysisId = null) {
     }
 
     const usedIds = new Set();
-    let sequence = 0;
     const rows = [...rowsByKey.values()].map((item) => {
         let requirementId = text(item.requirementId);
-        if (!requirementId || usedIds.has(requirementId)) {
+        if (!requirementIdPattern.test(requirementId) || usedIds.has(requirementId.toLowerCase())) {
             do {
-                sequence += 1;
-                requirementId = analysisId === null
-                    ? `REQ-${randomUUID()}`
-                    : `REQ-${analysisId}-${String(sequence).padStart(3, "0")}`;
-            } while (usedIds.has(requirementId));
+                requirementId = `REQ-${randomUUID()}`;
+            } while (usedIds.has(requirementId.toLowerCase()));
         }
-        usedIds.add(requirementId);
+        usedIds.add(requirementId.toLowerCase());
         return { ...item, requirementId };
     });
     const idByKey = new Map(rows.map((item) => [requirementKey(item), item.requirementId]));

@@ -1,17 +1,14 @@
 require("../config/env");
 const { getGroqClient, withGroqErrors } = require("./groqClient");
-const { normalizeAnalysis, parseJsonObject } = require("./analysisValidation");
+const { AIResponseError, normalizeAnalysis, parseJsonObject } = require("./analysisValidation");
 
 async function analyzeRequirements(requirements) {
     const groq = getGroqClient();
 
-    const response = await withGroqErrors(() => groq.chat.completions.create({
-        model: "openai/gpt-oss-120b",
-
-        messages: [
-            {
-                role: "system",
-                content: `
+    const messages = [
+        {
+            role: "system",
+            content: `
 You are ClariScope, an intelligent software
 requirements analysis agent.
 
@@ -122,21 +119,45 @@ Allowed clarification priorities: critical, high, medium.
 Allowed risk severities: high, medium, low.
 
 Return JSON only.
-                `
-            },
-            {
-                role: "user",
-                content: requirements
-            }
-        ],
+            `
+        },
+        {
+            role: "user",
+            content: requirements
+        }
+    ];
 
+    const requestAnalysis = (requestMessages) => withGroqErrors(() => groq.chat.completions.create({
+        model: "openai/gpt-oss-120b",
+        messages: requestMessages,
         response_format: {
             type: "json_object"
         }
     }));
 
-    const result = response.choices?.[0]?.message?.content;
-    return normalizeAnalysis(parseJsonObject(result), requirements);
+    const response = await requestAnalysis(messages);
+    const content = response.choices?.[0]?.message?.content;
+    try {
+        return normalizeAnalysis(parseJsonObject(content), requirements);
+    } catch (error) {
+        if (!(error instanceof AIResponseError) ||
+            error.message !== 'AI response field "clarifications" must be an array.') {
+            throw error;
+        }
+
+        const retry = await requestAnalysis([
+            ...messages,
+            { role: "assistant", content },
+            {
+                role: "user",
+                content: "Your previous JSON response had an invalid clarifications field. Return a corrected full analysis JSON object with clarifications as an array (use [] if no relevant questions). Do not invent questions or omit the required field."
+            }
+        ]);
+        return normalizeAnalysis(
+            parseJsonObject(retry.choices?.[0]?.message?.content),
+            requirements
+        );
+    }
 }
 
 module.exports = { analyzeRequirements };

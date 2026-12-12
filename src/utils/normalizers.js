@@ -58,10 +58,7 @@ export function normalizeAnalysis(raw) {
         ...items(cl.confirmed).map((i) => ({ ...i, category: 'Confirmed' })),
         ...items(cl.unclear).map((i) => ({ ...i, category: 'Unclear' })),
       ];
-  const traceability = traceabilityRows.map((item, index) => ({
-    ...item,
-    requirementId: item.requirementId || `REQ-${id}-UI-${String(index + 1).padStart(3, '0')}`,
-  }));
+  const traceability = traceabilityRows;
 
   return {
     id: String(id),

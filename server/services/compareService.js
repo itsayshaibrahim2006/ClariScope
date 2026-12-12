@@ -9,6 +9,30 @@ function normalizeText(value) {
     return value.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, " ").trim();
 }
 
+function hasExactText(candidate, source) {
+    const expected = candidate.replace(/\s+/g, " ").trim();
+    const actual = source.replace(/\s+/g, " ").trim();
+    if (!expected) {
+        return false;
+    }
+
+    let start = actual.indexOf(expected);
+    while (start !== -1) {
+        const before = actual[start - 1] || "";
+        const after = actual[start + expected.length] || "";
+        const startsWithWordCharacter = /[\p{L}\p{N}]/u.test(expected[0]);
+        const endsWithWordCharacter = /[\p{L}\p{N}]/u.test(expected[expected.length - 1]);
+        const beforeIsWordCharacter = /[\p{L}\p{N}]/u.test(before);
+        const afterIsWordCharacter = /[\p{L}\p{N}]/u.test(after);
+        if ((!startsWithWordCharacter || !beforeIsWordCharacter) &&
+            (!endsWithWordCharacter || !afterIsWordCharacter)) {
+            return true;
+        }
+        start = actual.indexOf(expected, start + 1);
+    }
+    return false;
+}
+
 function hasExactSentence(candidate, source) {
     const expected = normalizeText(candidate);
     return source.split(/(?<=[.!?])\s+|\r?\n+/)
@@ -93,8 +117,8 @@ function validateComparison(result, original, updated, approvedInput = []) {
     const approvedChanges = normalizeApprovedChanges(approvedInput, original, updated);
     const added = result.added.map((item, index) => {
         if (!item || typeof item.text !== "string" || !item.text.trim() ||
-            !hasExactSentence(item.text, updated)) {
-            throw new AIResponseError(`Added item ${index + 1} must quote a sentence from the updated requirements.`);
+            !hasExactText(item.text, updated) || hasExactText(item.text, original)) {
+            throw new AIResponseError(`Added item ${index + 1} must quote a new text span from the updated requirements.`);
         }
         return {
             text: item.text.trim(),
@@ -115,16 +139,17 @@ function validateComparison(result, original, updated, approvedInput = []) {
     }
     const removed = result.removed.map((item, index) => {
         if (!item || typeof item.text !== "string" || !item.text.trim() ||
-            !hasExactSentence(item.text, original)) {
-            throw new AIResponseError(`Removed item ${index + 1} must quote a sentence from the original requirements.`);
+            !hasExactText(item.text, original) || hasExactText(item.text, updated)) {
+            throw new AIResponseError(`Removed item ${index + 1} must quote a removed text span from the original requirements.`);
         }
         return { text: item.text.trim(), note: typeof item.note === "string" ? item.note.trim() : "", evidenceStatus: "verified" };
     });
     const modified = result.modified.map((item, index) => {
         if (!item || typeof item.before !== "string" || typeof item.after !== "string" ||
             !item.before.trim() || !item.after.trim() ||
-            !hasExactSentence(item.before, original) || !hasExactSentence(item.after, updated)) {
-            throw new AIResponseError(`Modified item ${index + 1} must quote its before and after sentences from the corresponding versions.`);
+            normalizeText(item.before) === normalizeText(item.after) ||
+            !hasExactText(item.before, original) || !hasExactText(item.after, updated)) {
+            throw new AIResponseError(`Modified item ${index + 1} must quote distinct before and after text spans from the corresponding versions.`);
         }
         return {
             before: item.before.trim(),
@@ -136,37 +161,11 @@ function validateComparison(result, original, updated, approvedInput = []) {
     });
     const unchanged = result.unchanged.map((item, index) => {
         if (!item || typeof item.text !== "string" || !item.text.trim() ||
-            !hasExactSentence(item.text, original) || !hasExactSentence(item.text, updated)) {
-            throw new AIResponseError(`Unchanged item ${index + 1} must quote a sentence present in both versions.`);
+            !hasExactText(item.text, original) || !hasExactText(item.text, updated)) {
+            throw new AIResponseError(`Unchanged item ${index + 1} must quote a text span present in both versions.`);
         }
         return { text: item.text.trim(), evidenceStatus: "verified" };
     });
-    const reportedAdded = new Set([
-        ...added.map((item) => normalizeText(item.text)),
-        ...modified.map((item) => normalizeText(item.after))
-    ]);
-    const reportedRemoved = new Set([
-        ...removed.map((item) => normalizeText(item.text)),
-        ...modified.map((item) => normalizeText(item.before))
-    ]);
-    const reportedUnchanged = new Set(unchanged.map((item) => normalizeText(item.text)));
-    const originalSentences = original.split(/(?<=[.!?])\s+|\r?\n+/).map((sentence) => sentence.trim()).filter(Boolean);
-    const updatedSentences = updated.split(/(?<=[.!?])\s+|\r?\n+/).map((sentence) => sentence.trim()).filter(Boolean);
-    const originalSet = new Set(originalSentences.map(normalizeText));
-    const updatedSet = new Set(updatedSentences.map(normalizeText));
-    for (const sentence of updatedSet) {
-        if (originalSet.has(sentence) && !reportedUnchanged.has(sentence)) {
-            throw new AIResponseError("The comparison omitted an unchanged requirement. Retry the comparison.");
-        }
-        if (!originalSet.has(sentence) && !reportedAdded.has(sentence)) {
-            throw new AIResponseError("The comparison omitted a new requirement. Retry the comparison.");
-        }
-    }
-    for (const sentence of originalSet) {
-        if (!updatedSet.has(sentence) && !reportedRemoved.has(sentence)) {
-            throw new AIResponseError("The comparison omitted a removed requirement. Retry the comparison.");
-        }
-    }
     const recommendations = result.recommendations.map((item, index) => {
         const priority = typeof item?.priority === "string" ? item.priority.trim().toLowerCase() : "";
         if (!item || typeof item.action !== "string" || !item.action.trim() ||
@@ -230,8 +229,9 @@ async function compareRequirements(original, updated, approvedChanges = []) {
 The original requirements define the established project-scope baseline. Compare the updated client text to that baseline.
 
 Rules:
-- Quote complete requirement sentences exactly as written. Do not invent, paraphrase or combine evidence sentences.
-- Identify added, removed, modified and unchanged requirements.
+- Split compound sentences into atomic requirement clauses when they describe independent behavior.
+- Quote each changed or unchanged requirement as an exact contiguous text span from the relevant brief. Do not invent, paraphrase, or combine unrelated evidence.
+- Identify added, removed, modified and unchanged requirements independently, including unchanged clauses inside a sentence that also changed.
 - A change is only potential scope creep when it expands the baseline goals, adds a new capability, integration, platform, data type or material testing/security obligation. A clarification, correction, equivalent rewording, or reduction is not scope creep.
 - Assess likely scope creep for every added and modified requirement, with a specific rationale and low/medium/high severity. This is an AI assessment, not a verified fact.
 - The user supplied a separate list of exact sentences already marked client-approved. Still include those sentences in the added or modified diff so the change is visible, but do not classify them as scope creep. The application records them as approved scope changes. Never infer approval for other items.
@@ -241,10 +241,10 @@ Rules:
 
 Return only JSON with this shape:
 {
-  "added": [{"text": "exact updated sentence", "note": "", "likelyScopeCreep": true, "scopeReason": "", "severity": "low|medium|high"}],
-  "removed": [{"text": "exact original sentence", "note": ""}],
-  "modified": [{"before": "exact original sentence", "after": "exact updated sentence", "explanation": "", "likelyScopeCreep": true, "scopeReason": "", "severity": "low|medium|high"}],
-  "unchanged": [{"text": "exact sentence present in both versions"}],
+  "added": [{"text": "exact new text span from updated requirements", "note": "", "likelyScopeCreep": true, "scopeReason": "", "severity": "low|medium|high"}],
+  "removed": [{"text": "exact removed text span from original requirements", "note": ""}],
+  "modified": [{"before": "exact original text span", "after": "exact updated text span", "explanation": "", "likelyScopeCreep": true, "scopeReason": "", "severity": "low|medium|high"}],
+  "unchanged": [{"text": "exact text span present in both versions"}],
   "impactAssessment": {
     "developmentComplexity": {"estimate": "", "rationale": "", "confidence": "low|medium|high"},
     "timeline": {"estimate": "", "rationale": "", "confidence": "low|medium|high"},
@@ -281,5 +281,6 @@ module.exports = {
     compareRequirements,
     validateComparison,
     normalizeApprovedChanges,
-    hasExactSentence
+    hasExactSentence,
+    hasExactText
 };

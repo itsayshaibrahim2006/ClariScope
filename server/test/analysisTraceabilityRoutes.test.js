@@ -158,13 +158,27 @@ test("persists traceability with globally unique IDs and scopes it to the analys
     for (const group of Object.values(legacy.extraction)) {
         for (const item of group) delete item.requirementId;
     }
+    legacy.traceability[0].requirementId = `REQ-${analysisId}-001`;
     storedAnalysis.analysis_result = JSON.stringify(legacy);
     const backfilled = await fetch(`${baseUrl}/${analysisId}`);
     const backfilledAnalysis = await backfilled.json();
 
     assert.equal(backfilled.status, 200);
     assert.ok(backfilledAnalysis.traceability.every((item) => item.requirementId));
+    const backfilledIds = backfilledAnalysis.traceability.map((item) => item.requirementId);
+    assert.ok(backfilledIds.every((id) =>
+        /^REQ-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    ));
     assert.equal(backfillUpdates.length, 1);
     assert.equal(backfillUpdates[0][1], analysisId);
     assert.equal(backfillUpdates[0][2], userId);
+
+    const repeatedBackfill = await fetch(`${baseUrl}/${analysisId}`);
+    const repeatedAnalysis = await repeatedBackfill.json();
+    assert.equal(repeatedBackfill.status, 200);
+    assert.deepEqual(
+        repeatedAnalysis.traceability.map((item) => item.requirementId),
+        backfilledIds
+    );
+    assert.equal(backfillUpdates.length, 1);
 });

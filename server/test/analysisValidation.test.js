@@ -93,7 +93,7 @@ test("assigns unique IDs and verifies full supporting sentences across different
         assert.equal(result.traceability.length, 2);
         assert.equal(new Set(result.traceability.map((item) => item.requirementId)).size, 2);
         for (const item of result.traceability) {
-            assert.match(item.requirementId, /^REQ-/);
+            assert.match(item.requirementId, /^REQ-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
             assert.ok(!allIds.has(item.requirementId));
             allIds.add(item.requirementId);
             if (item.source) {
@@ -161,6 +161,35 @@ test("reuses one requirement ID when extraction and classification contain the s
     assert.equal(result.traceability.length, 1);
     assert.equal(result.extraction.features[0].requirementId, result.traceability[0].requirementId);
     assert.equal(result.classification.confirmed[0].requirementId, result.traceability[0].requirementId);
+});
+
+test("deduplicates equivalent traceability text across categories", () => {
+    const source = "Customers can browse a product catalog.";
+    const result = normalizeAnalysis({
+        title: "Catalog",
+        brief: { overview: "A product catalog." },
+        extraction: {
+            features: [{ text: source, source }],
+            deliverables: [],
+            constraints: [],
+            nonFunctional: []
+        },
+        classification: { confirmed: [], unclear: [], missing: [] },
+        vagueTerms: [],
+        conflicts: [],
+        traceability: [
+            { text: source, source, category: "Feature" },
+            { text: "  customers   can browse a product catalog.  ", source, category: "Requirement" }
+        ],
+        clarifications: [],
+        assumptions: [],
+        dependencies: [],
+        risks: []
+    }, source);
+
+    assert.equal(result.traceability.length, 1);
+    assert.match(result.traceability[0].requirementId, /^REQ-[0-9a-f-]{36}$/i);
+    assert.equal(result.extraction.features[0].requirementId, result.traceability[0].requirementId);
 });
 
 test("keeps critical, high, and medium priorities with concise reasons and deduplicates questions", () => {

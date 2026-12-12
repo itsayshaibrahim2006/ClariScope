@@ -35,7 +35,7 @@ export default function TraceabilitySection({ analysis }) {
         <div className="grid gap-5 lg:grid-cols-2">
           <ul className="space-y-2">
             {rows.map((r, i) => (
-              <li key={r.requirementId}>
+              <li key={r.requirementId || `trace-${i}`}>
                 <button
                   type="button"
                   onClick={() => setSelected(i)}
@@ -43,7 +43,9 @@ export default function TraceabilitySection({ analysis }) {
                   className={`w-full rounded-xl border p-3 text-left text-sm transition-colors ${selected === i ? 'border-sky-600 bg-sky-50' : 'border-slate-200 hover:bg-sky-50/60'}`}
                 >
                   <span className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <code className="rounded bg-slate-100 px-2 py-0.5 text-xs font-bold text-navy-700">{r.requirementId}</code>
+                    {r.requirementId
+                      ? <code className="rounded bg-slate-100 px-2 py-0.5 text-xs font-bold text-navy-700">{r.requirementId}</code>
+                      : <Badge tone="unclear">ID unavailable</Badge>}
                     <span className="flex flex-wrap items-center gap-2">
                       {r.category && <Badge>{r.category}</Badge>}
                       {r.verifiedSource
